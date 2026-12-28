@@ -30,6 +30,7 @@ from aidigest.digest.format import render_digest_html
 from aidigest.ingest import ingest_posts_for_date
 from aidigest.ingest.window import compute_window
 from aidigest.logging import configure_logging
+from aidigest.neuro.command import neuro_export
 from aidigest.nlp.dedup import run_semantic_dedup
 from aidigest.nlp.summarize import summarize_window
 from aidigest.scheduler import run_daily_pipeline, run_scheduler
@@ -121,6 +122,9 @@ def main() -> None:
     configure_logging()
 
 
+main.add_command(neuro_export)
+
+
 @main.command()
 def version() -> None:
     """Print package version."""
@@ -205,9 +209,7 @@ def doctor() -> None:
         if db_embed_dim == settings.embed_dim:
             console.print(f"DB embedding dim: OK ({db_embed_dim})")
         else:
-            console.print(
-                f"DB embedding dim: MISMATCH env={settings.embed_dim} db={db_embed_dim}"
-            )
+            console.print(f"DB embedding dim: MISMATCH env={settings.embed_dim} db={db_embed_dim}")
             raise SystemExit(1)
     else:
         console.print("DB embedding dim: unknown")
@@ -795,7 +797,9 @@ def embed(target_date: date | None, limit: int, batch_size: int, dry_run: bool) 
         except Exception as exc:  # pragma: no cover - defensive wrapper around batch loop
             batch_had_errors = True
             failed_posts += len(batch)
-            logger.error("embedding batch failed offset={} size={} error={}", offset, len(batch), exc)
+            logger.error(
+                "embedding batch failed offset={} size={} error={}", offset, len(batch), exc
+            )
         finally:
             if batch_had_errors:
                 failed_batches += 1

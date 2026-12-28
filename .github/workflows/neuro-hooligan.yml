@@ -1,0 +1,82 @@
+name: Neuro Hooligan
+on:
+  push:
+    branches: [master]
+    paths:
+      - .github/workflows/neuro-hooligan.yml
+      - requirements-neuro.txt
+      - src/aidigest/neuro/**
+      - tests/test_neuro_cloud.py
+      - setup_neuro.py
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Check only or deliver the private index
+        required: true
+        type: choice
+        default: check
+        options: [check, publish]
+  schedule:
+    # 09:30 MSK + backup at 09:48. UTC, Moscow has no DST.
+    - cron: '30,48 6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neuro-hooligan-${{ github.event_name == 'push' && 'test' || 'delivery' }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --require-hashes -r requirements-neuro.txt
+      - run: python -m unittest discover -s tests -p test_neuro_cloud.py -v
+        env:
+          PYTHONPATH: src
+  index:
+    if: >-
+      github.repository == 'andy-ahmedov/ai_daily' &&
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' && vars.NEURO_ENABLED == 'true'))
+    environment: neuro-hooligan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install verified export dependencies
+        run: python -m pip install --require-hashes -r requirements-neuro.txt
+      - name: Test index contract and failed delivery recovery offline
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -p test_neuro_cloud.py -v
+      - name: Validate and deploy private index
+        env:
+          PYTHONPATH: src
+          NEURO_MODE: ${{ github.event_name == 'schedule' && 'scheduled' || inputs.mode }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
+          TG_FOLDER: ${{ secrets.TG_FOLDER }}
+          TG_APPROVED: ${{ secrets.TG_APPROVED }}
+          DRIVE_CLIENT_ID: ${{ secrets.DRIVE_CLIENT_ID }}
+          DRIVE_CLIENT_SECRET: ${{ secrets.DRIVE_CLIENT_SECRET }}
+          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
+          DRIVE_REPORT: ${{ secrets.DRIVE_REPORT }}
+          DRIVE_CURSOR: ${{ secrets.DRIVE_CURSOR }}
+        run: python -u -m aidigest.neuro.cloud
