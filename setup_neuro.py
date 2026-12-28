@@ -142,7 +142,7 @@ def google() -> dict[str, str]:
         "client_secret": config["client_secret"],
         "refresh_token": creds.refresh_token,
     }
-    with httpx.Client(timeout=35) as client:
+    with httpx.Client(timeout=35, trust_env=False) as client:
         authorize(client, keys)
         report, cursor = provision(client)
         Drive(client, report, cursor).load()

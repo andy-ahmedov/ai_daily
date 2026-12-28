@@ -81,7 +81,13 @@ def release(drive: Drive, now: datetime, mode: str) -> int:
     if saved.get("retry_at") and now < datetime.fromisoformat(saved["retry_at"]):
         print("Telegram requested a longer pause. No scan.")
         return 2
-    if mode == "scheduled" and saved.get("complete") and saved.get("day") == day:
+    if (
+        mode == "scheduled"
+        and saved.get("complete")
+        and saved.get("day") == day
+        and saved.get("until", "")
+        >= now.replace(hour=6, minute=30, second=0, microsecond=0).isoformat()
+    ):
         print("Already delivered today")
         return 0
     retry = saved.get("day") == day
@@ -95,10 +101,12 @@ def release(drive: Drive, now: datetime, mode: str) -> int:
         f"{packet['checked_msk']} | ok={counts['ok']}/32 empty={counts['empty']} "
         f"errors={counts['error']} excluded={counts['excluded']} missing={counts['missing']}"
     )
+    wait = max((r.get("retry_after_seconds", 0) for r in packet["channels"]), default=0)
     if mode == "check":
+        if wait:
+            print(f"Telegram requested a pause of {wait} seconds before retrying.")
         print("Check only. No delivery.")
         return 0 if complete else 2
-    wait = max((r.get("retry_after_seconds", 0) for r in packet["channels"]), default=0)
     if wait:
         saved["retry_at"] = (datetime.now(UTC) + timedelta(seconds=wait)).isoformat()
         drive.write(drive.cursor, {**saved, "report": drive.report})
@@ -123,6 +131,7 @@ def release(drive: Drive, now: datetime, mode: str) -> int:
         {
             "report": drive.report,
             "day": day,
+            "until": packet["until"],
             "first": first.isoformat(),
             "baseline": baseline,
             "channels": {**baseline, **updated},

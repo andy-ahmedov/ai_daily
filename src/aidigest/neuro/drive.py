@@ -129,8 +129,8 @@ class Drive:
     def load(self) -> Json:
         report = self._info(self.report)
         cursor = self._info(self.cursor)
-        if not int(cursor["size"]):
-            if int(report["size"]):
+        if not int(cursor.get("size", 0)):
+            if int(report.get("size", 0)):
                 raise ValueError("Missing state for existing report")
             return {}
         saved: Json = json.loads(self._download(self.cursor))
@@ -139,6 +139,8 @@ class Drive:
         return saved
 
     def write(self, file_id: str, payload: Json) -> None:
+        if file_id not in {self.cursor, self.report}:
+            raise ValueError("Unknown Drive file")
         self._info(file_id)
         content = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
         _request(
