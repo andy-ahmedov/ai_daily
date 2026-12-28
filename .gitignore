@@ -5,4 +5,8 @@ data/
 *.session
 *.session-*
 neuro-hooligan.json
+client_secret*.json
+credentials.json
+token.json
+.neuro-venv/
 .vscode/

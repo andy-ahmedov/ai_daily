@@ -81,10 +81,15 @@ async def collect(
     now: datetime,
     excerpt_chars: int = 0,
     first_run: datetime | None = None,
+    approved: set[int] | None = None,
 ) -> tuple[Json, Json]:
     end = _utc(now).replace(microsecond=0)
     initial = _utc(first_run or now).replace(microsecond=0) - timedelta(days=1)
     peers = await folder_peers(client, folder)
+    if approved is not None:
+        peers = [p for p in peers if p.channel_id in approved]
+        if not peers:
+            raise ValueError("No approved channels remain in the folder")
     rows: list[Json] = []
     next_state: Json = {}
     wait = None

@@ -92,6 +92,14 @@ def test_folder_selection_fails_closed() -> None:
         asyncio.run(folder_peers(fake, "AI"))
 
 
+def test_approved_channel_ids_only() -> None:
+    fake = FakeClient(3)
+    asyncio.run(collect(fake, "AI", {}, NOW, approved={2}))
+    assert fake.read == [2]
+    with pytest.raises(ValueError, match="approved"):
+        asyncio.run(collect(fake, "AI", {}, NOW, approved={4}))
+
+
 def test_boundary_links_and_privacy() -> None:
     fake = FakeClient()
     post = message(5, 24, "🔥 игра\nИсточник: https://example.org/a")
