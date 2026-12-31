@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from telethon import TelegramClient, types
 from telethon.errors import FloodWaitError
 
-from aidigest.neuro.sources import folder_peers, public_channel, source_links
+from aidigest.neuro.sources import FolderError, exclusion_reason, selected_folder, source_links
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 OVERLAP = timedelta(hours=2)
@@ -82,10 +82,13 @@ async def collect(
     excerpt_chars: int = 0,
     first_run: datetime | None = None,
     approved: set[int] | None = None,
+    folder_id: int | None = None,
 ) -> tuple[Json, Json]:
     end = _utc(now).replace(microsecond=0)
     initial = _utc(first_run or now).replace(microsecond=0) - timedelta(days=1)
-    peers = await folder_peers(client, folder)
+    current_id, peers = await selected_folder(client, folder)
+    if folder_id is not None and current_id != folder_id:
+        raise FolderError("Folder was replaced. Run setup again.")
     if approved is not None:
         peers = [p for p in peers if p.channel_id in approved]
         if not peers:
@@ -108,8 +111,9 @@ async def collect(
             if isinstance(channel, types.ChannelForbidden):
                 row["reason"] = "channel_inaccessible"
                 continue
-            if not public_channel(channel):
-                row.update(status="excluded", reason="not_public_broadcast_or_protected")
+            reason = exclusion_reason(channel)
+            if reason:
+                row.update(status="excluded", reason=reason)
                 next_state.pop(key)
                 continue
             row["channel"] = "@" + channel.username

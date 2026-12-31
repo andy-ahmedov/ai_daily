@@ -11,7 +11,9 @@ class FolderError(ValueError):
     """A safe, actionable folder configuration error."""
 
 
-async def folder_peers(client: TelegramClient, name: str) -> list[types.InputPeerChannel]:
+async def selected_folder(
+    client: TelegramClient, name: str
+) -> tuple[int, list[types.InputPeerChannel]]:
     """Only explicit selections. Never enumerate all dialogs or follow invites."""
     response = await client(functions.messages.GetDialogFiltersRequest())
     matches = []
@@ -36,18 +38,29 @@ async def folder_peers(client: TelegramClient, name: str) -> list[types.InputPee
     }
     if not selected:
         raise FolderError("No explicitly selected channel peers in this folder")
-    return list(selected.values())
+    return folder.id, list(selected.values())
+
+
+async def folder_peers(client: TelegramClient, name: str) -> list[types.InputPeerChannel]:
+    return (await selected_folder(client, name))[1]
+
+
+def exclusion_reason(entity: Any) -> str | None:
+    if isinstance(entity, types.ChannelForbidden):
+        return "channel_inaccessible"
+    if not isinstance(entity, types.Channel) or entity.megagroup or not entity.broadcast:
+        return "not_broadcast"
+    if entity.restricted:
+        return "restricted"
+    if entity.noforwards:
+        return "protected"
+    if not entity.username:
+        return "no_public_username"
+    return None
 
 
 def public_channel(entity: Any) -> bool:
-    return (
-        isinstance(entity, types.Channel)
-        and bool(entity.broadcast)
-        and bool(entity.username)
-        and not entity.megagroup
-        and not entity.noforwards
-        and not entity.restricted
-    )
+    return exclusion_reason(entity) is None
 
 
 def source_links(message: types.Message) -> list[str]:
