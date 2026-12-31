@@ -13,6 +13,7 @@ from telethon.sessions import StringSession
 
 from aidigest.neuro.collect import MOSCOW, Json, collect
 from aidigest.neuro.drive import Drive, authorize
+from aidigest.neuro.window import START, due
 
 
 async def scan(
@@ -103,6 +104,9 @@ def validate(packet: Json, expected: int | None) -> bool:
 def release(drive: Drive, now: datetime, mode: str) -> int:
     if mode not in ("check", "publish", "scheduled"):
         raise ValueError("Unknown mode")
+    if mode == "scheduled" and not due(now):
+        print("Outside the morning delivery window. No scan.")
+        return 0
     approved, folder_id = scope(os.environ["TG_APPROVED"])
     print("Checking private Drive destinations")
     saved = drive.load()
@@ -115,7 +119,7 @@ def release(drive: Drive, now: datetime, mode: str) -> int:
         and saved.get("complete")
         and saved.get("day") == day
         and saved.get("until", "")
-        >= now.replace(hour=6, minute=30, second=0, microsecond=0).isoformat()
+        >= datetime.combine(now.astimezone(UTC).date(), START, UTC).isoformat()
     ):
         print("Already delivered today")
         return 0

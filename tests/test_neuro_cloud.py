@@ -17,6 +17,7 @@ from telethon import types
 import setup_neuro
 from aidigest.neuro import cloud, drive
 from aidigest.neuro.collect import Json, collect
+from aidigest.neuro.window import due
 
 NOW = datetime(2026, 12, 28, 6, 30, tzinfo=UTC)
 APPROVED = ",".join(str(i) for i in range(32))
@@ -54,6 +55,30 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(cloud.release(self.drive, NOW, "check"), 0)
         self.drive.write.assert_not_called()
 
+    def test_schedule_uses_actual_clock_and_leaves_late_cursor_alone(self) -> None:
+        early = NOW - timedelta(minutes=45)
+        late = NOW + timedelta(minutes=28)
+        self.assertTrue(due(early))
+        self.assertTrue(due(late - timedelta(seconds=1)))
+        for outside in (early - timedelta(seconds=1), late, NOW + timedelta(hours=9)):
+            self.assertEqual(cloud.release(self.drive, outside, "scheduled"), 0)
+        self.drive.load.assert_not_called()
+        self.scan.assert_not_awaited()
+        self.assertEqual(cloud.release(self.drive, late, "check"), 0)
+        self.scan.assert_awaited_once()
+
+    def test_early_delivery_skips_both_morning_retries(self) -> None:
+        early = NOW - timedelta(minutes=45)
+        packet, state = build()
+        packet["until"] = early.isoformat()
+        self.scan.return_value = packet, state
+        self.assertEqual(cloud.release(self.drive, early, "scheduled"), 0)
+        self.drive.load.return_value = self.drive.write.call_args.args[1]
+        for minutes in (0, 18):
+            retry = NOW + timedelta(minutes=minutes)
+            self.assertEqual(cloud.release(self.drive, retry, "scheduled"), 0)
+        self.scan.assert_awaited_once()
+
     def test_daily_run_and_backup(self) -> None:
         self.assertEqual(cloud.release(self.drive, NOW, "scheduled"), 0)
         writes = self.drive.write.call_args_list
@@ -85,14 +110,17 @@ class ReleaseTests(unittest.TestCase):
 
     def test_pause_after_rate_limit(self) -> None:
         packet, state = build(31)
-        packet["channels"].append({"status": "error", "retry_after_seconds": 3600})
+        packet["channels"].append({"status": "error", "retry_after_seconds": 1200})
         packet["coverage"].update(total=32, error=1)
         self.scan.return_value = packet, state
-        self.assertEqual(cloud.release(self.drive, NOW, "scheduled"), 2)
+        with patch.object(cloud, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = NOW
+            self.assertEqual(cloud.release(self.drive, NOW, "scheduled"), 2)
         saved = self.drive.write.call_args.args[1]
         self.assertNotIn("channels", saved)
         self.drive.load.return_value = saved
         retry = datetime.fromisoformat(saved["retry_at"])
+        self.assertEqual(retry, NOW + timedelta(minutes=20))
         self.assertEqual(cloud.release(self.drive, retry - timedelta(seconds=1), "scheduled"), 2)
         self.scan.assert_awaited_once()
 

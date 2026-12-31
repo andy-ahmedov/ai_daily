@@ -19,6 +19,8 @@ on:
   schedule:
     # 09:30 MSK + backup at 09:48. UTC, Moscow has no DST.
     - cron: '30,48 6 * * *'
+    # Additional clock checks cover late cron events. No secrets outside the window.
+    - cron: '13 0-5,20-23 * * *'
 
 permissions:
   contents: read
@@ -43,12 +45,31 @@ jobs:
       - run: python -m unittest discover -s tests -p test_neuro_cloud.py -v
         env:
           PYTHONPATH: src
-  index:
+  window:
     if: >-
       github.repository == 'andy-ahmedov/ai_daily' &&
       github.ref == 'refs/heads/master' &&
       (github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'schedule' && vars.NEURO_ENABLED == 'true'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      due: ${{ steps.clock.outputs.due }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: github.event_name == 'schedule'
+        with:
+          persist-credentials: false
+      - id: clock
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo 'due=true' >> "$GITHUB_OUTPUT"
+          else
+            python3 src/aidigest/neuro/window.py >> "$GITHUB_OUTPUT"
+          fi
+  index:
+    needs: window
+    if: needs.window.outputs.due == 'true'
     environment: neuro-hooligan
     runs-on: ubuntu-24.04
     timeout-minutes: 14
