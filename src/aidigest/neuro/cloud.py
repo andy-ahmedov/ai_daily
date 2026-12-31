@@ -16,7 +16,11 @@ from aidigest.neuro.drive import Drive, authorize
 
 
 async def scan(
-    state: Json, now: datetime, first: datetime, approved: set[int]
+    state: Json,
+    now: datetime,
+    first: datetime,
+    approved: set[int] | None,
+    folder_id: int | None = None,
 ) -> tuple[Json, Json]:
     client = TelegramClient(
         StringSession(os.environ["TG_SESSION"]),
@@ -34,21 +38,47 @@ async def scan(
         if not me or me.bot:
             raise RuntimeError("User session required")
         return await collect(
-            client, os.environ["TG_FOLDER"], state, now, first_run=first, approved=approved
+            client,
+            os.environ["TG_FOLDER"],
+            state,
+            now,
+            first_run=first,
+            approved=approved,
+            folder_id=folder_id,
         )
     finally:
         await client.disconnect()
 
 
-def validate(packet: Json, expected: int) -> bool:
+def scope(value: str) -> tuple[set[int] | None, int | None]:
+    # Only the explicit, locally approved folder policy may include new IDs.
+    if value.startswith("folder:"):
+        ident = int(value.removeprefix("folder:"))
+        if ident <= 0:
+            raise ValueError("Invalid folder")
+        return None, ident
+    if not all(token.isdecimal() for token in value.split(",")):
+        raise ValueError("Missing or invalid approved IDs")
+    return {int(i) for i in value.split(",")}, None
+
+
+def validate(packet: Json, expected: int | None) -> bool:
     coverage = packet["coverage"]
     rows = packet["channels"]
     ok = [r for r in rows if r["status"] == "ok"]
+    excluded = sum(r["status"] == "excluded" for r in rows)
+    errors = sum(r["status"] == "error" for r in rows)
+    live = expected is None
+    if expected is None:
+        expected = len(rows) - excluded
     if (
         packet["schema"] != "neuro-hooligan/v1"
         or len(rows) != coverage["total"]
         or len(ok) != coverage["ok"]
-        or len(rows) > expected
+        or excluded != coverage["excluded"]
+        or errors != coverage["error"]
+        or excluded + errors + len(ok) != len(rows)
+        or (not live and len(rows) > expected)
         or len({r["channel"].lower() for r in ok}) != len(ok)
     ):
         raise ValueError("Invalid coverage")
@@ -65,16 +95,15 @@ def validate(packet: Json, expected: int) -> bool:
             ):
                 raise ValueError("Invalid post")
     coverage["expected"] = expected
-    coverage["missing"] = expected - len(rows)
-    return len(ok) == expected
+    coverage["missing"] = 0 if live else expected - len(rows)
+    coverage["selection"] = "folder" if live else "fixed"
+    return expected > 0 and len(ok) == expected
 
 
 def release(drive: Drive, now: datetime, mode: str) -> int:
     if mode not in ("check", "publish", "scheduled"):
         raise ValueError("Unknown mode")
-    approved = {int(i) for i in os.environ["TG_APPROVED"].split(",")}
-    if len(approved) != 32:
-        raise ValueError("Expected 32 approved channels")
+    approved, folder_id = scope(os.environ["TG_APPROVED"])
     print("Checking private Drive destinations")
     saved = drive.load()
     day = now.astimezone(MOSCOW).date().isoformat()
@@ -94,11 +123,11 @@ def release(drive: Drive, now: datetime, mode: str) -> int:
     baseline = saved["baseline"] if retry else saved.get("channels", {})
     first = datetime.fromisoformat(saved["first"]) if retry else now
     print("Testing Telegram session, folder and initial boundaries")
-    packet, updated = asyncio.run(scan(baseline, now, first, approved))
-    complete = validate(packet, len(approved))
+    packet, updated = asyncio.run(scan(baseline, now, first, approved, folder_id))
+    complete = validate(packet, len(approved) if approved is not None else None)
     counts = packet["coverage"]
     print(
-        f"{packet['checked_msk']} | ok={counts['ok']}/32 empty={counts['empty']} "
+        f"{packet['checked_msk']} | ok={counts['ok']}/{counts['expected']} empty={counts['empty']} "
         f"errors={counts['error']} excluded={counts['excluded']} missing={counts['missing']}"
     )
     wait = max((r.get("retry_after_seconds", 0) for r in packet["channels"]), default=0)
@@ -114,6 +143,7 @@ def release(drive: Drive, now: datetime, mode: str) -> int:
         return 2
     if not counts["ok"] or (
         retry
+        and not (folder_id is not None and complete)
         and not set(saved.get("ok", [])).issubset(
             {r["channel"] for r in packet["channels"] if r["status"] == "ok"}
         )
@@ -134,7 +164,7 @@ def release(drive: Drive, now: datetime, mode: str) -> int:
             "until": packet["until"],
             "first": first.isoformat(),
             "baseline": baseline,
-            "channels": {**baseline, **updated},
+            "channels": updated if folder_id is not None else {**baseline, **updated},
             "complete": complete,
             "ok": [r["channel"] for r in packet["channels"] if r["status"] == "ok"],
         },

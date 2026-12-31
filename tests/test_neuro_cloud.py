@@ -1,17 +1,22 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
+import sys
 import unittest
 from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
+from telethon import types
 
+import setup_neuro
 from aidigest.neuro import cloud, drive
-from aidigest.neuro.collect import Json
+from aidigest.neuro.collect import Json, collect
 
 NOW = datetime(2026, 12, 28, 6, 30, tzinfo=UTC)
 APPROVED = ",".join(str(i) for i in range(32))
@@ -150,3 +155,119 @@ class DriveTests(unittest.TestCase):
         client.request.side_effect = [httpx.Response(i, request=req) for i in (503, 200)]
         self.assertEqual(drive._request(client, "GET", drive.FILES).status_code, 200)
         sleep.assert_called_once()
+
+
+class FolderTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.folder = types.DialogFilter(
+            id=3,
+            title=types.TextWithEntities("AI", []),
+            pinned_peers=[],
+            include_peers=[types.InputPeerChannel(i, 1) for i in range(1, 51)],
+            exclude_peers=[],
+        )
+        self.client = AsyncMock(return_value=[self.folder])
+        self.client.get_entity.side_effect = lambda peer: types.Channel(
+            peer.channel_id,
+            "Folder item",
+            types.ChatPhotoEmpty(),
+            NOW,
+            username=f"public{peer.channel_id}",
+            broadcast=True,
+            noforwards=peer.channel_id > 40,
+        )
+        self.client.get_me.return_value = SimpleNamespace(bot=False)
+        self.client.iter_messages = Mock(return_value=AsyncMock())
+
+    def test_setup_and_live_folder(self) -> None:
+        with (
+            patch("setup_neuro.TelegramClient", return_value=self.client),
+            patch("setup_neuro.StringSession") as session,
+            patch("setup_neuro.secret", side_effect=["12345", "a" * 32]),
+            patch("builtins.input", side_effect=["AI", "folder", "yes"]),
+            redirect_stdout(io.StringIO()) as stdout,
+        ):
+            session.return_value.save.return_value = "dummy"
+            result = asyncio.run(setup_neuro.telegram())
+        self.assertEqual(stdout.getvalue().count("защита от пересылки"), 10)
+        self.assertEqual(result["TG_APPROVED"], "folder:3")
+        with (
+            patch.dict(os.environ, result),
+            patch.object(cloud, "TelegramClient", return_value=self.client),
+            patch.object(cloud, "StringSession"),
+        ):
+            target = Mock(report="report", cursor="cursor")
+            target.load.return_value = {}
+            with redirect_stdout(io.StringIO()) as log:
+                self.assertEqual(cloud.release(target, NOW, "publish"), 0)
+            self.assertIn("ok=40/40", log.getvalue())
+            self.assertNotIn("@public", log.getvalue())
+            packet = target.write.call_args_list[-2].args[1]
+            self.assertEqual(packet["coverage"]["total"], 50)
+            self.assertEqual(packet["coverage"]["excluded"], 10)
+            self.assertNotIn("public41", json.dumps(packet))
+            self.assertEqual(self.client.iter_messages.call_count, 40)
+            self.folder.include_peers.pop(0)
+            self.assertEqual(cloud.release(target, NOW, "check"), 0)
+            self.assertEqual(self.client.iter_messages.call_count, 79)
+            self.folder.include_peers.append(types.InputPeerChannel(1, 1))
+            self.assertEqual(cloud.release(target, NOW, "check"), 0)
+            self.assertEqual(self.client.iter_messages.call_count, 119)
+
+    def test_replaced_folder_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            asyncio.run(collect(self.client, "AI", {}, NOW, folder_id=9))
+        self.client.get_entity.assert_not_awaited()
+
+    def test_policy_must_be_explicit(self) -> None:
+        for bad in ("", "all", "folder:", "folder:0", "1,2,"):
+            with self.assertRaises(ValueError):
+                cloud.scope(bad)
+        self.assertEqual(cloud.scope("4,6"), ({4, 6}, None))
+        self.assertTrue(cloud.validate(build(2)[0], 2))
+        self.assertFalse(cloud.validate(build(0)[0], None))
+        packet, _ = build(1)
+        packet["channels"].append({"status": "error", "posts": []})
+        packet["coverage"].update(total=2, error=1)
+        self.assertFalse(cloud.validate(packet, None))
+        self.assertEqual(packet["coverage"]["expected"], 2)
+
+
+class WizardTests(unittest.TestCase):
+    def test_mask_and_backspace(self) -> None:
+        fake = Mock()
+        fake.getwch.side_effect = list("abc\bd\r")
+        with (
+            patch.dict(sys.modules, {"msvcrt": fake}),
+            patch.object(setup_neuro.os, "name", "nt"),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(setup_neuro.secret("> "), "abd")
+        self.assertEqual(output.getvalue().count("*"), 4)
+        self.assertNotIn("a", output.getvalue())
+
+    @patch("setup_neuro.gh", return_value='{"workflow_run_id": 42}')
+    @patch("setup_neuro.api")
+    def test_activate_after_delivery_only(self, api: Mock, gh: Mock) -> None:
+        done = {"status": "completed", "head_branch": "master", "conclusion": "success"}
+        api.side_effect = [done, {"jobs": []}]
+        with self.assertRaises(RuntimeError):
+            setup_neuro.activate()
+        gh.assert_called_once()
+        api.side_effect = [
+            done,
+            {
+                "jobs": [
+                    {
+                        "name": "index",
+                        "conclusion": "success",
+                        "steps": [
+                            {"name": "Validate and deploy private index", "conclusion": "success"}
+                        ],
+                    }
+                ]
+            },
+            {"value": "true"},
+        ]
+        setup_neuro.activate()
+        self.assertEqual(gh.call_args.args[:3], ("variable", "set", "NEURO_ENABLED"))
